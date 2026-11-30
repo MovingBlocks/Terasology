@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.terasology.engine.world.chunks.localChunkProvider;
 
+import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import org.joml.Vector3i;
 import org.joml.Vector3ic;
@@ -28,11 +29,11 @@ import org.terasology.gestalt.entitysystem.event.ReceiveEvent;
 import javax.inject.Inject;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Future;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
-import java.util.stream.StreamSupport;
 
 /**
  * RelevanceSystem loads, holds and unloads chunks around "players" (entity with {@link RelevanceRegionComponent} and
@@ -178,18 +179,21 @@ public class RelevanceSystem implements UpdateSubscriberSystem {
             regionLock.writeLock().unlock();
         }
 
-        StreamSupport.stream(region.getCurrentRegion().spliterator(), false)
-                .sorted(new PositionRelevanceComparator()) //<-- this is n^2 cost. not sure why this needs to be sorted like this.
-                .forEach(pos -> {
-                            Chunk chunk = chunkProvider.getChunk(pos);
-                            if (chunk != null) {
-                                region.checkIfChunkIsRelevant(chunk);
-                                // return Futures.immediateFuture(chunk);
-                            } else {
-                                chunkProvider.createOrLoadChunk(pos); // return this
-                            }
-                        }
-                );
+        Vector3ic center = region.getCenter();
+        List<Vector3i> positions = Lists.newArrayListWithCapacity(region.getCurrentRegion().volume());
+        for (Vector3ic pos : region.getCurrentRegion()) {
+            positions.add(new Vector3i(pos));
+        }
+        positions.sort(Comparator.comparingLong(pos -> pos.gridDistance(center)));
+
+        for (Vector3i pos : positions) {
+            Chunk chunk = chunkProvider.getChunk(pos);
+            if (chunk != null) {
+                region.checkIfChunkIsRelevant(chunk);
+            } else {
+                chunkProvider.createOrLoadChunk(pos);
+            }
+        }
         return new BlockRegion(region.getCurrentRegion());  // whenAllComplete
     }
 
@@ -288,22 +292,6 @@ public class RelevanceSystem implements UpdateSubscriberSystem {
 
         private int score(PositionFuture<?> task) {
             return RelevanceSystem.this.regionsDistanceScore(task.getPosition());
-        }
-    }
-
-
-    /**
-     * Compare ChunkTasks by distance from region's centers.
-     */
-    private class PositionRelevanceComparator implements Comparator<Vector3ic> {
-
-        @Override
-        public int compare(Vector3ic o1, Vector3ic o2) {
-            return score(o1) - score(o2);
-        }
-
-        private int score(Vector3ic position) {
-            return RelevanceSystem.this.regionsDistanceScore(position);
         }
     }
 }
