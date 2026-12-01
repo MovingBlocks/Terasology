@@ -16,7 +16,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
@@ -111,55 +110,58 @@ public class LivePriorityBlockingQueueTest {
         int totalItems = numProducers * itemsPerProducer;
 
         ExecutorService executor = Executors.newFixedThreadPool(8);
-        CountDownLatch startLatch = new CountDownLatch(1);
-        CountDownLatch doneLatch = new CountDownLatch(numProducers + 4);
+        try {
+            CountDownLatch startLatch = new CountDownLatch(1);
+            CountDownLatch doneLatch = new CountDownLatch(numProducers + 4);
 
-        Set<String> produced = ConcurrentHashMap.newKeySet();
-        Set<String> consumed = ConcurrentHashMap.newKeySet();
+            Set<String> produced = ConcurrentHashMap.newKeySet();
+            Set<String> consumed = ConcurrentHashMap.newKeySet();
 
-        // 4 producers
-        for (int p = 0; p < numProducers; p++) {
-            final int producerId = p;
-            executor.submit(() -> {
-                try {
-                    startLatch.await();
-                    for (int i = 0; i < itemsPerProducer; i++) {
-                        String name = "p" + producerId + "_" + i;
-                        produced.add(name);
-                        queue.put(new PositionItem(name, new Vector3i(i, 0, 0)));
-                    }
-                } catch (InterruptedException ignored) {
-                } finally {
-                    doneLatch.countDown();
-                }
-            });
-        }
-
-        // 4 consumers
-        for (int c = 0; c < 4; c++) {
-            executor.submit(() -> {
-                try {
-                    startLatch.await();
-                    while (consumed.size() < totalItems) {
-                        PositionItem item = queue.poll(50, TimeUnit.MILLISECONDS);
-                        if (item != null) {
-                            consumed.add(item.name);
+            // 4 producers
+            for (int p = 0; p < numProducers; p++) {
+                final int producerId = p;
+                executor.submit(() -> {
+                    try {
+                        startLatch.await();
+                        for (int i = 0; i < itemsPerProducer; i++) {
+                            String name = "p" + producerId + "_" + i;
+                            produced.add(name);
+                            queue.put(new PositionItem(name, new Vector3i(i, 0, 0)));
                         }
+                    } catch (InterruptedException ignored) {
+                    } finally {
+                        doneLatch.countDown();
                     }
-                } catch (InterruptedException ignored) {
-                } finally {
-                    doneLatch.countDown();
-                }
-            });
+                });
+            }
+
+            // 4 consumers
+            for (int c = 0; c < 4; c++) {
+                executor.submit(() -> {
+                    try {
+                        startLatch.await();
+                        while (consumed.size() < totalItems) {
+                            PositionItem item = queue.poll(50, TimeUnit.MILLISECONDS);
+                            if (item != null) {
+                                consumed.add(item.name);
+                            }
+                        }
+                    } catch (InterruptedException ignored) {
+                    } finally {
+                        doneLatch.countDown();
+                    }
+                });
+            }
+
+            startLatch.countDown();
+            assertTrue(doneLatch.await(10, TimeUnit.SECONDS), "Concurrent test should finish within 10 seconds");
+
+            assertEquals(totalItems, produced.size(), "All items must be produced");
+            assertEquals(totalItems, consumed.size(), "All items must be consumed with no duplicates");
+            assertEquals(produced, consumed, "Consumed items must match produced items");
+        } finally {
+            executor.shutdownNow();
         }
-
-        startLatch.countDown();
-        assertTrue(doneLatch.await(10, TimeUnit.SECONDS), "Concurrent test should finish within 10 seconds");
-        executor.shutdown();
-
-        assertEquals(totalItems, produced.size(), "All items must be produced");
-        assertEquals(totalItems, consumed.size(), "All items must be consumed with no duplicates");
-        assertEquals(produced, consumed, "Consumed items must match produced items");
     }
 
     @Test
@@ -240,62 +242,100 @@ public class LivePriorityBlockingQueueTest {
 
         int total = 1000;
         ExecutorService pool = Executors.newFixedThreadPool(4);
-        CountDownLatch start = new CountDownLatch(1);
-        CountDownLatch done = new CountDownLatch(total);
-        Set<String> consumed = ConcurrentHashMap.newKeySet();
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            CountDownLatch done = new CountDownLatch(total);
+            Set<String> consumed = ConcurrentHashMap.newKeySet();
 
-        for (int i = 0; i < 2; i++) {
-            pool.submit(() -> {
-                try {
-                    start.await();
-                    while (consumed.size() < total) {
-                        PositionItem item = queue.take();
-                        if (consumed.add(item.name)) {
-                            done.countDown();
+            for (int i = 0; i < 2; i++) {
+                pool.submit(() -> {
+                    try {
+                        start.await();
+                        while (consumed.size() < total) {
+                            PositionItem item = queue.take();
+                            if (consumed.add(item.name)) {
+                                done.countDown();
+                            }
                         }
+                    } catch (InterruptedException ignored) {
                     }
-                } catch (InterruptedException ignored) {
-                }
-            });
-        }
+                });
+            }
 
-        for (int p = 0; p < 2; p++) {
-            final int pid = p;
-            pool.submit(() -> {
-                try {
-                    start.await();
-                    for (int i = 0; i < total / 2; i++) {
-                        center.set(new Vector3i(i, 0, 0));
-                        queue.offer(new PositionItem("p" + pid + "_" + i, new Vector3i(i, 0, 0)));
+            for (int p = 0; p < 2; p++) {
+                final int pid = p;
+                pool.submit(() -> {
+                    try {
+                        start.await();
+                        for (int i = 0; i < total / 2; i++) {
+                            center.set(new Vector3i(i, 0, 0));
+                            queue.offer(new PositionItem("p" + pid + "_" + i, new Vector3i(i, 0, 0)));
+                        }
+                    } catch (InterruptedException ignored) {
                     }
-                } catch (InterruptedException ignored) {
-                }
-            });
-        }
+                });
+            }
 
-        start.countDown();
-        assertTrue(done.await(10, TimeUnit.SECONDS), "Racing offers and takes must complete without deadlock");
-        pool.shutdownNow();
-        assertEquals(total, consumed.size(), "All items must be consumed");
+            start.countDown();
+            assertTrue(done.await(10, TimeUnit.SECONDS), "Racing offers and takes must complete without deadlock");
+            assertEquals(total, consumed.size(), "All items must be consumed");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
-    public void testScorerBreakEarlyAtZero() throws InterruptedException {
-        AtomicInteger scoreCalls = new AtomicInteger(0);
-        Supplier<ToIntFunction<PositionItem>> scorerFactory = () -> item -> {
-            scoreCalls.incrementAndGet();
-            return (int) item.position.gridDistance(new Vector3i(0, 0, 0));
-        };
+    public void testZeroScorePreservesFifoAndPeekAgrees() throws InterruptedException {
+        Supplier<ToIntFunction<PositionItem>> scorerFactory = () ->
+                item -> (int) item.position.gridDistance(new Vector3i(0, 0, 0));
         LivePriorityBlockingQueue<PositionItem> queue = new LivePriorityBlockingQueue<>(16, scorerFactory);
 
-        queue.offer(new PositionItem("zero", new Vector3i(0, 0, 0)));
-        for (int i = 1; i <= 10; i++) {
-            queue.offer(new PositionItem("item" + i, new Vector3i(i * 10, 0, 0)));
-        }
+        PositionItem a = new PositionItem("A", new Vector3i(0, 0, 0));
+        PositionItem b = new PositionItem("B", new Vector3i(0, 0, 0));
+        PositionItem c = new PositionItem("C", new Vector3i(0, 0, 0));
+        PositionItem d = new PositionItem("D", new Vector3i(0, 0, 0));
+        queue.offer(a);
+        queue.offer(b);
+        queue.offer(c);
+        queue.offer(d);
 
-        PositionItem best = queue.take();
-        assertEquals("zero", best.name);
-        assertEquals(1, scoreCalls.get(), "Scorer should break immediately upon evaluating score 0");
+        assertEquals(a, queue.peek());
+        assertEquals(a, queue.take());
+        assertEquals(b, queue.peek());
+        assertEquals(b, queue.take());
+        assertEquals(c, queue.peek());
+        assertEquals(c, queue.take());
+        assertEquals(d, queue.peek());
+        assertEquals(d, queue.take());
+    }
+
+    @Test
+    public void testSnapshotIteratorRemoveAllRetainAllAndDoubleRemove() throws InterruptedException {
+        LivePriorityBlockingQueue<PositionItem> queue = new LivePriorityBlockingQueue<>(16,
+                () -> item -> (int) item.position.gridDistance(new Vector3i(0, 0, 0)));
+        PositionItem a = new PositionItem("A", new Vector3i(1, 0, 0));
+        PositionItem b = new PositionItem("B", new Vector3i(2, 0, 0));
+        PositionItem c = new PositionItem("C", new Vector3i(3, 0, 0));
+        queue.offer(a);
+        queue.offer(b);
+        queue.offer(c);
+
+        assertTrue(queue.removeAll(List.of(a)), "removeAll should remove A from the backing queue");
+        assertEquals(2, queue.size());
+        assertFalse(queue.contains(a));
+
+        assertTrue(queue.retainAll(List.of(b)), "retainAll should keep only B");
+        assertEquals(1, queue.size());
+        assertEquals(b, queue.peek());
+
+        java.util.Iterator<PositionItem> it = queue.iterator();
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, it::remove,
+                "remove() before next() must throw");
+        assertEquals(b, it.next());
+        it.remove();
+        assertTrue(queue.isEmpty(), "iterator.remove() should remove B from the backing queue");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, it::remove,
+                "double remove() must throw");
     }
 
     @Test

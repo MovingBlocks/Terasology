@@ -442,8 +442,16 @@ class ChunkProcessingPipelineTest extends TerasologyTestingEnvironment {
         aRelease.countDown();
         assertTrue(bStarted.await(5, TimeUnit.SECONDS));
 
-        // Give reactor time to enqueue A:post-gen while worker is blocked inside B:gen
-        Thread.sleep(100);
+        // Wait until reactor has enqueued A:post-gen while worker is blocked inside B:gen (C:gen + A:post-gen = 2 queued)
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (pipeline.getQueuedTaskCount() < 2) {
+            if (System.nanoTime() >= deadlineNanos) {
+                org.junit.jupiter.api.Assertions.fail(
+                        "Timed out waiting for A:post-gen to be queued while B blocks the worker (queued="
+                                + pipeline.getQueuedTaskCount() + ")");
+            }
+            Thread.sleep(5);
+        }
         bRelease.countDown();
 
         assertTrue(stageADone.await(5, TimeUnit.SECONDS));

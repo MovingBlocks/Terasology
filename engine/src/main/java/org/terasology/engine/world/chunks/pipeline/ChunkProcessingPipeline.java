@@ -325,6 +325,11 @@ logger.error("ChunkTask at position {} and stage [{}] catch error: ", chunkProce
         return thread;
     }
 
+    /** Package-private for tests. */
+    int getQueuedTaskCount() {
+        return executor.getQueue().size();
+    }
+
     @SuppressWarnings("PMD.UnusedFormalParameter")
     private void rejectQueueHandler(Runnable runnable, ThreadPoolExecutor threadPoolExecutor) {
         logger.error("Cannot run {}  because queue is full", runnable);

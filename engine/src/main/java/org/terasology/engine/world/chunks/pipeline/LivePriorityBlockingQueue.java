@@ -9,6 +9,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -261,11 +262,45 @@ public class LivePriorityBlockingQueue<E> extends AbstractQueue<E> implements Bl
         final ReentrantLock queueLock = this.lock;
         queueLock.lock();
         try {
-            List<E> snapshot = new ArrayList<>(entries.size());
-            for (Entry<E> entry : entries) {
-                snapshot.add(entry.element);
-            }
-            return snapshot.iterator();
+            List<Entry<E>> snapshot = new ArrayList<>(entries);
+            return new Iterator<E>() {
+                private int cursor;
+                private Entry<E> lastReturned;
+
+                @Override
+                public boolean hasNext() {
+                    return cursor < snapshot.size();
+                }
+
+                @Override
+                public E next() {
+                    if (cursor >= snapshot.size()) {
+                        throw new NoSuchElementException();
+                    }
+                    lastReturned = snapshot.get(cursor++);
+                    return lastReturned.element;
+                }
+
+                @Override
+                public void remove() {
+                    if (lastReturned == null) {
+                        throw new IllegalStateException();
+                    }
+                    Entry<E> target = lastReturned;
+                    lastReturned = null;
+                    queueLock.lock();
+                    try {
+                        for (int i = 0; i < entries.size(); i++) {
+                            if (entries.get(i) == target) {
+                                removeAtSwapLast(i);
+                                break;
+                            }
+                        }
+                    } finally {
+                        queueLock.unlock();
+                    }
+                }
+            };
         } finally {
             queueLock.unlock();
         }
@@ -281,9 +316,6 @@ public class LivePriorityBlockingQueue<E> extends AbstractQueue<E> implements Bl
             int bestIndex = 0;
             Entry<E> bestEntry = entries.get(0);
             int bestScore = scanScorer.applyAsInt(bestEntry.element);
-            if (bestScore == 0) {
-                return 0;
-            }
             for (int i = 1; i < size; i++) {
                 Entry<E> candidate = entries.get(i);
                 int score = scanScorer.applyAsInt(candidate.element);
@@ -291,9 +323,6 @@ public class LivePriorityBlockingQueue<E> extends AbstractQueue<E> implements Bl
                     bestIndex = i;
                     bestEntry = candidate;
                     bestScore = score;
-                    if (bestScore == 0) {
-                        break;
-                    }
                 }
             }
             return bestIndex;
