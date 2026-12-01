@@ -442,9 +442,12 @@ class ChunkProcessingPipelineTest extends TerasologyTestingEnvironment {
         aRelease.countDown();
         assertTrue(bStarted.await(5, TimeUnit.SECONDS));
 
-        // Wait until reactor has enqueued A:post-gen while worker is blocked inside B:gen (C:gen + A:post-gen = 2 queued)
+        // Two schedules are valid, so wait for either one before releasing B:
+        //  - the reactor enqueues A:post-gen after the worker picked B:gen: C:gen + A:post-gen = 2 queued
+        //  - the reactor enqueues A:post-gen before the worker picks: A:post-gen (higher stage priority) already ran
+        //    and only C:gen is left, so stageADone is already counted down
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (pipeline.getQueuedTaskCount() < 2) {
+        while (stageADone.getCount() > 0 && pipeline.getQueuedTaskCount() < 2) {
             if (System.nanoTime() >= deadlineNanos) {
                 org.junit.jupiter.api.Assertions.fail(
                         "Timed out waiting for A:post-gen to be queued while B blocks the worker (queued="
