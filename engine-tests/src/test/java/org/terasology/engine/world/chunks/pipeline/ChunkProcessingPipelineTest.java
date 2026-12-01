@@ -25,6 +25,7 @@ import org.terasology.engine.world.chunks.internal.ChunkImpl;
 import org.terasology.engine.world.chunks.pipeline.stages.ChunkTaskProvider;
 import org.terasology.gestalt.assets.management.AssetManager;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -32,6 +33,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -40,6 +42,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @TestInstance(TestInstance.Lifecycle.PER_METHOD)
 @Tag("TteTest")
@@ -282,6 +289,228 @@ class ChunkProcessingPipelineTest extends TerasologyTestingEnvironment {
                 .collect(Collectors.toSet());
     }
 
+    @Test
+    void testLivePriorityPipelineDispatchOnCenterMovement() throws InterruptedException {
+        AtomicReference<Vector3i> center = new AtomicReference<>(new Vector3i(0, 0, 0));
+        Comparator<Future<Chunk>> dynamicComparator = (f1, f2) -> {
+            PositionFuture<?> p1 = (PositionFuture<?>) f1;
+            PositionFuture<?> p2 = (PositionFuture<?>) f2;
+            int d1 = (int) p1.getPosition().gridDistance(center.get());
+            int d2 = (int) p2.getPosition().gridDistance(center.get());
+            return Integer.compare(d1, d2);
+        };
+
+        // 1 worker thread
+        pipeline = new ChunkProcessingPipeline(1, (p) -> null, dynamicComparator);
+        pipeline.addStage(ChunkTaskProvider.create("pass-through", (c) -> c));
+
+        CountDownLatch workerBlocker = new CountDownLatch(1);
+        CountDownLatch workerStarted = new CountDownLatch(1);
+
+        // First task occupies the single worker thread
+        Vector3i blockingPos = new Vector3i(999, 999, 999);
+        pipeline.invokeGeneratorTask(blockingPos, () -> {
+            workerStarted.countDown();
+            try {
+                workerBlocker.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            }
+            return createChunkAt(blockingPos);
+        });
+
+        assertTrue(workerStarted.await(5, TimeUnit.SECONDS), "Worker thread should start executing blocking task");
+
+        // Now queue tasks while worker is occupied and center is at (0, 0, 0)
+        // posNear is dist 1 from (0,0,0)
+        Vector3i posNearInitial = new Vector3i(1, 0, 0);
+        // posFar is dist 50 from (0,0,0)
+        Vector3i posFarInitial = new Vector3i(50, 0, 0);
+
+        List<Vector3ic> pickupOrder = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch nextPicked = new CountDownLatch(1);
+
+        pipeline.invokeGeneratorTask(posFarInitial, () -> {
+            pickupOrder.add(posFarInitial);
+            nextPicked.countDown();
+            return createChunkAt(posFarInitial);
+        });
+
+        pipeline.invokeGeneratorTask(posNearInitial, () -> {
+            pickupOrder.add(posNearInitial);
+            nextPicked.countDown();
+            return createChunkAt(posNearInitial);
+        });
+
+        // Center moves to (50, 0, 0).
+        // Now posFarInitial (50, 0, 0) is distance 0 (closest), and posNearInitial is distance 49!
+        center.set(new Vector3i(50, 0, 0));
+
+        // Release the worker
+        workerBlocker.countDown();
+
+        assertTrue(nextPicked.await(5, TimeUnit.SECONDS), "Next task should be picked up");
+
+        assertEquals(posFarInitial, pickupOrder.get(0),
+                "The first task dispatched after moving center must be posFarInitial (nearest to new center)");
+    }
+
+    @Test
+    void testCancelRemovesTaskFromQueue() {
+        Comparator<Future<Chunk>> comparator = (f1, f2) -> 0;
+
+        pipeline = new ChunkProcessingPipeline(1, (p) -> null, comparator);
+        pipeline.addStage(ChunkTaskProvider.create("pass-through", (c) -> c));
+
+        CountDownLatch workerBlocker = new CountDownLatch(1);
+        Vector3i blockingPos = new Vector3i(999, 999, 999);
+        pipeline.invokeGeneratorTask(blockingPos, () -> {
+            try {
+                workerBlocker.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            }
+            return createChunkAt(blockingPos);
+        });
+
+        Vector3i queuedPos = new Vector3i(1, 0, 0);
+        Future<Chunk> queuedFuture = pipeline.invokeGeneratorTask(queuedPos, () -> createChunkAt(queuedPos));
+
+        assertTrue(pipeline.isPositionProcessing(queuedPos), "Position should be processing");
+
+        // Stop processing at queuedPos (cancels and removes)
+        pipeline.stopProcessingAt(queuedPos);
+
+        assertFalse(pipeline.isPositionProcessing(queuedPos), "Position should no longer be processing");
+        assertTrue(queuedFuture.isCancelled(), "Future must be cancelled");
+
+        workerBlocker.countDown();
+    }
+
+    @Test
+    void testStageCompletionPriorityWithinEqualDistance() throws InterruptedException, ExecutionException, TimeoutException {
+        Vector3i origin = new Vector3i(0, 0, 0);
+        ScorerComparator comparator = new ScorerComparator(origin);
+
+        List<String> executionOrder = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch stageADone = new CountDownLatch(1);
+
+        pipeline = new ChunkProcessingPipeline(1, (p) -> null, comparator);
+        pipeline.addStage(ChunkTaskProvider.create("post-gen", chunk -> {
+            executionOrder.add(chunk.getPosition().toString() + ":post-gen");
+            if (chunk.getPosition().equals(5, 0, 0)) {
+                stageADone.countDown();
+            }
+            return chunk;
+        }));
+
+        Vector3i posA = new Vector3i(5, 0, 0);
+        Vector3i posB = new Vector3i(-5, 0, 0);
+        Vector3i posC = new Vector3i(0, 5, 0);
+
+        CountDownLatch aRelease = new CountDownLatch(1);
+        CountDownLatch aStarted = new CountDownLatch(1);
+        CountDownLatch bStarted = new CountDownLatch(1);
+        CountDownLatch bRelease = new CountDownLatch(1);
+
+        // Submit A (dist 5); blocks worker until B and C are queued
+        Future<Chunk> futA = pipeline.invokeGeneratorTask(posA, () -> {
+            aStarted.countDown();
+            try {
+                aRelease.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            }
+            executionOrder.add(posA + ":gen");
+            return createChunkAt(posA);
+        });
+        assertTrue(aStarted.await(5, TimeUnit.SECONDS));
+
+        // Submit B and C while A is running (both also dist 5)
+        Future<Chunk> futB = pipeline.invokeGeneratorTask(posB, () -> {
+            bStarted.countDown();
+            try {
+                bRelease.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            }
+            executionOrder.add(posB + ":gen");
+            return createChunkAt(posB);
+        });
+        Future<Chunk> futC = pipeline.invokeGeneratorTask(posC, () -> {
+            executionOrder.add(posC + ":gen");
+            return createChunkAt(posC);
+        });
+
+        // Release A so A:gen finishes; single worker then picks B:gen and blocks
+        aRelease.countDown();
+        assertTrue(bStarted.await(5, TimeUnit.SECONDS));
+
+        // Give reactor time to enqueue A:post-gen while worker is blocked inside B:gen
+        Thread.sleep(100);
+        bRelease.countDown();
+
+        assertTrue(stageADone.await(5, TimeUnit.SECONDS));
+        futA.get(5, TimeUnit.SECONDS);
+        futB.get(5, TimeUnit.SECONDS);
+        futC.get(5, TimeUnit.SECONDS);
+
+        int idxAPost = executionOrder.indexOf(posA + ":post-gen");
+        int idxCGen = executionOrder.indexOf(posC + ":gen");
+        assertTrue(idxAPost >= 0 && idxCGen >= 0, "Both A:post-gen and C:gen must have executed");
+        assertTrue(idxAPost < idxCGen,
+                "Post-gen stage of A must run before unstarted generator C at equal distance: " + executionOrder);
+    }
+
+    @Test
+    void testMaxDistanceDoesNotOverflowEncodedScore() throws InterruptedException, ExecutionException, TimeoutException {
+        Vector3i nearPos = new Vector3i(5, 0, 0);
+        Vector3i maxDistPos = new Vector3i(9999, 0, 0);
+        OverflowTestComparator comparator = new OverflowTestComparator(maxDistPos);
+
+        pipeline = new ChunkProcessingPipeline(1, (p) -> null, comparator);
+        pipeline.addStage(ChunkTaskProvider.create("pass-through", c -> c));
+
+        CountDownLatch blockerStarted = new CountDownLatch(1);
+        CountDownLatch blockerRelease = new CountDownLatch(1);
+        Vector3i blockerPos = new Vector3i(0, 0, 0);
+        Future<Chunk> blocker = pipeline.invokeGeneratorTask(blockerPos, () -> {
+            blockerStarted.countDown();
+            try {
+                blockerRelease.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            }
+            return createChunkAt(blockerPos);
+        });
+        assertTrue(blockerStarted.await(5, TimeUnit.SECONDS));
+
+        List<Vector3ic> pickupOrder = Collections.synchronizedList(new ArrayList<>());
+        // Queue Integer.MAX_VALUE distance task BEFORE nearPos task
+        Future<Chunk> futMax = pipeline.invokeGeneratorTask(maxDistPos, () -> {
+            pickupOrder.add(maxDistPos);
+            return createChunkAt(maxDistPos);
+        });
+        Future<Chunk> futNear = pipeline.invokeGeneratorTask(nearPos, () -> {
+            pickupOrder.add(nearPos);
+            return createChunkAt(nearPos);
+        });
+
+        blockerRelease.countDown();
+        blocker.get(5, TimeUnit.SECONDS);
+        futNear.get(5, TimeUnit.SECONDS);
+        futMax.get(5, TimeUnit.SECONDS);
+
+        assertEquals(List.of(nearPos, maxDistPos), pickupOrder,
+                "Integer.MAX_VALUE score must clamp without overflowing negative ahead of nearby tasks");
+    }
+
+    @Test
+    void testAddStageEnforcesMaxStageLimit() {
+        pipeline = new ChunkProcessingPipeline(1, (p) -> null, (f1, f2) -> 0);
+        for (int i = 0; i < 15; i++) {
+            pipeline.addStage(ChunkTaskProvider.create("stage-" + i, c -> c));
+        }
+        assertThrows(IllegalStateException.class,
+                () -> pipeline.addStage(ChunkTaskProvider.create("stage-15", c -> c)),
+                "Adding more than 15 stages must be rejected rather than silently truncating 4-bit stagePenalty");
+    }
+
     @AfterEach
     void cleanup() {
         if (pipeline != null) {
@@ -307,4 +536,43 @@ class ChunkProcessingPipelineTest extends TerasologyTestingEnvironment {
         return new ChunkImpl(chunkPos, blockManager, extraDataManager);
     }
 
+    private static final class ScorerComparator implements Comparator<Future<Chunk>>, TaskDistanceScorer {
+        private final Vector3ic origin;
+
+        private ScorerComparator(Vector3ic origin) {
+            this.origin = origin;
+        }
+
+        @Override
+        public int getDistance(Vector3ic position) {
+            return (int) position.gridDistance(origin);
+        }
+
+        @Override
+        public int compare(Future<Chunk> o1, Future<Chunk> o2) {
+            return Integer.compare(
+                    getDistance(((PositionFuture<?>) o1).getPosition()),
+                    getDistance(((PositionFuture<?>) o2).getPosition()));
+        }
+    }
+
+    private static final class OverflowTestComparator implements Comparator<Future<Chunk>>, TaskDistanceScorer {
+        private final Vector3ic maxPos;
+
+        private OverflowTestComparator(Vector3ic maxPos) {
+            this.maxPos = maxPos;
+        }
+
+        @Override
+        public int getDistance(Vector3ic position) {
+            return position.equals(maxPos) ? Integer.MAX_VALUE : (int) position.gridDistance(new Vector3i(0, 0, 0));
+        }
+
+        @Override
+        public int compare(Future<Chunk> o1, Future<Chunk> o2) {
+            return Integer.compare(
+                    getDistance(((PositionFuture<?>) o1).getPosition()),
+                    getDistance(((PositionFuture<?>) o2).getPosition()));
+        }
+    }
 }
