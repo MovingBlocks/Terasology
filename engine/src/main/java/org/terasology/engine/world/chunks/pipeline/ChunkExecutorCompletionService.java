@@ -53,7 +53,14 @@ public class ChunkExecutorCompletionService implements CompletionService<Chunk> 
      * @return the submitted task.
      */
     public Future<Chunk> submit(Callable<Chunk> callable, Vector3ic position) {
-        RunnableFuture<Chunk> task = new ChunkFutureWithCompletion(callable, position);
+        return submit(callable, position, 0);
+    }
+
+    /**
+     * Submits a chunk task to be executed with an intra-distance stage penalty (0 = highest priority).
+     */
+    public Future<Chunk> submit(Callable<Chunk> callable, Vector3ic position, int stagePenalty) {
+        RunnableFuture<Chunk> task = new ChunkFutureWithCompletion(callable, position, stagePenalty);
         threadPoolExecutor.execute(task);
         return task;
     }
@@ -105,6 +112,10 @@ public class ChunkExecutorCompletionService implements CompletionService<Chunk> 
     }
 
     private final class ChunkFutureWithCompletion extends PositionFuture<Chunk> {
+        ChunkFutureWithCompletion(Callable callable, Vector3ic position, int stagePenalty) {
+            super(callable, position, stagePenalty);
+        }
+
         ChunkFutureWithCompletion(Callable callable, Vector3ic position) {
             super(callable, position);
         }

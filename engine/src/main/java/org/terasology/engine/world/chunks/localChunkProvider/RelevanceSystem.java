@@ -23,6 +23,7 @@ import org.terasology.engine.world.chunks.event.BeforeChunkUnload;
 import org.terasology.engine.world.chunks.event.OnChunkLoaded;
 import org.terasology.engine.world.chunks.internal.ChunkRelevanceRegion;
 import org.terasology.engine.world.chunks.pipeline.PositionFuture;
+import org.terasology.engine.world.chunks.pipeline.TaskDistanceScorer;
 import org.terasology.gestalt.entitysystem.event.ReceiveEvent;
 
 import javax.inject.Inject;
@@ -279,15 +280,60 @@ public class RelevanceSystem implements UpdateSubscriberSystem {
     /**
      * Compare ChunkTasks by distance from region's centers.
      */
-    private class ChunkTaskRelevanceComparator implements Comparator<Future<Chunk>> {
+    private class ChunkTaskRelevanceComparator implements Comparator<Future<Chunk>>, TaskDistanceScorer {
 
         @Override
         public int compare(Future<Chunk> o1, Future<Chunk> o2) {
             return score((PositionFuture<?>) o1) - score((PositionFuture<?>) o2);
         }
 
+        @Override
+        public int getDistance(Vector3ic position) {
+            return RelevanceSystem.this.regionsDistanceScore(position);
+        }
+
+        @Override
+        public TaskDistanceScorer snapshot() {
+            regionLock.readLock().lock();
+            try {
+                int count = regions.size();
+                if (count == 0) {
+                    return position -> Integer.MAX_VALUE;
+                }
+                if (count == 1) {
+                    Vector3ic c = regions.values().iterator().next().getCenter();
+                    int cx = c.x();
+                    int cy = c.y();
+                    int cz = c.z();
+                    return position -> Math.abs(position.x() - cx)
+                            + Math.abs(position.y() - cy)
+                            + Math.abs(position.z() - cz);
+                }
+                Vector3i[] centers = new Vector3i[count];
+                int idx = 0;
+                for (ChunkRelevanceRegion region : regions.values()) {
+                    centers[idx++] = new Vector3i(region.getCenter());
+                }
+                return position -> {
+                    int min = Integer.MAX_VALUE;
+                    for (Vector3i center : centers) {
+                        int d = (int) position.gridDistance(center);
+                        if (d < min) {
+                            min = d;
+                        }
+                        if (min == 0) {
+                            break;
+                        }
+                    }
+                    return min;
+                };
+            } finally {
+                regionLock.readLock().unlock();
+            }
+        }
+
         private int score(PositionFuture<?> task) {
-            return RelevanceSystem.this.regionsDistanceScore(task.getPosition());
+            return getDistance(task.getPosition());
         }
     }
 
