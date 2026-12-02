@@ -93,7 +93,6 @@ class DiscordRPCThreadTest {
 
         awaitTrue(() -> !rpcThread.isAutoReconnect() && rpcThread.isWaiting(), 2000L);
 
-        when(ipcClient.getStatus()).thenReturn(PipeStatus.CONNECTED);
         doAnswer(invocation -> {
             threadRef.get().onReady(ipcClient);
             return null;
@@ -138,7 +137,6 @@ class DiscordRPCThreadTest {
         AtomicReference<DiscordRPCThread> threadRef = new AtomicReference<>();
         CountDownLatch sentLatch = new CountDownLatch(1);
 
-        when(ipcClient.getStatus()).thenReturn(PipeStatus.CONNECTED);
         doAnswer(invocation -> {
             threadRef.get().onReady(ipcClient);
             return null;
