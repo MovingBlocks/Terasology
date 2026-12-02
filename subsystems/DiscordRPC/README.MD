@@ -8,3 +8,17 @@ The subsystem uses https://github.com/jagrosh/DiscordIPC (`com.jagrosh:DiscordIP
 ## Requirements
 
 This subsystem only has an effect if the user has the [Discord Desktop client](https://discord.com/) and is logged in.
+
+## Testing
+
+Mocked unit tests run as part of the default `test` and `unitTest` Gradle tasks:
+
+```sh
+./gradlew :subsystems:DiscordRPC:unitTest
+```
+
+The `RealIpc` smoke test exercises the real `IPCClient` against the host environment and is excluded from CI and default test runs. To run it locally:
+
+```sh
+./gradlew :subsystems:DiscordRPC:realIpcTest
+```
