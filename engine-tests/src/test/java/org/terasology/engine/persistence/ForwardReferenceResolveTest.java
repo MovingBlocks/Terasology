@@ -20,6 +20,7 @@ import org.terasology.engine.entitySystem.prefab.Prefab;
 import org.terasology.engine.entitySystem.prefab.PrefabData;
 import org.terasology.engine.entitySystem.prefab.PrefabManager;
 import org.terasology.engine.entitySystem.prefab.internal.PojoPrefab;
+import org.terasology.engine.logic.inventory.ItemComponent;
 import org.terasology.engine.logic.location.LocationComponent;
 import org.terasology.engine.network.NetworkMode;
 import org.terasology.engine.network.NetworkSystem;
@@ -31,6 +32,10 @@ import org.terasology.engine.recording.RecordAndReplayCurrentStatus;
 import org.terasology.engine.registry.CoreRegistry;
 import org.terasology.engine.testUtil.ModuleManagerFactory;
 import org.terasology.engine.utilities.Assets;
+import org.terasology.engine.world.block.Block;
+import org.terasology.engine.world.block.BlockComponent;
+import org.terasology.engine.world.block.family.BlockFamily;
+import org.terasology.gestalt.assets.Asset;
 import org.terasology.gestalt.assets.ResourceUrn;
 import org.terasology.gestalt.assets.management.AssetManager;
 import org.terasology.gestalt.assets.module.ModuleAwareAssetTypeManager;
@@ -43,6 +48,8 @@ import org.terasology.reflection.ModuleTypeRegistry;
 import org.terasology.reflection.TypeRegistry;
 import org.terasology.unittest.stubs.EntityRefComponent;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -50,11 +57,14 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -332,8 +342,90 @@ public class ForwardReferenceResolveTest {
         assertEquals(target.getId(), component.array[0].getId());
         assertFalse(sharedList.get(0) instanceof ForwardReferenceEntityRef);
         assertEquals(target.getId(), sharedList.get(0).getId());
-        assertInstanceOf(ForwardReferenceEntityRef.class, component.immutableList.get(0),
-                "Immutable list must not throw and should leave its element intact");
+        assertFalse(component.immutableList.get(0) instanceof ForwardReferenceEntityRef,
+                "Proxy inside an immutable list must be resolved by replacing the list");
+        assertEquals(target.getId(), component.immutableList.get(0).getId());
+        assertThrows(UnsupportedOperationException.class, () -> component.immutableList.add(target),
+                "The replacement must stay read-only");
+    }
+
+    @Test
+    public void resolveForwardRefReplacesImmutableSetOptionalAndNestedComponent() {
+        EntityRef target = entityManager.create();
+        EntityRef holder = entityManager.create();
+
+        NestedHolderComponent component = new NestedHolderComponent();
+        component.immutableSet = Set.of(new ForwardReferenceEntityRef(entityManager, target.getId()));
+        component.optional = Optional.of(new ForwardReferenceEntityRef(entityManager, target.getId()));
+        component.child = new NestedHolderComponent();
+        component.child.array = new EntityRef[]{new ForwardReferenceEntityRef(entityManager, target.getId())};
+        holder.addComponent(component);
+
+        ForwardReferenceEntityRef.resolveForwardReferences(entityManager, Collections.singletonList(holder));
+
+        EntityRef fromSet = component.immutableSet.iterator().next();
+        assertFalse(fromSet instanceof ForwardReferenceEntityRef);
+        assertEquals(target.getId(), fromSet.getId());
+        assertThrows(UnsupportedOperationException.class, () -> component.immutableSet.add(target));
+
+        EntityRef fromOptional = component.optional.orElseThrow();
+        assertFalse(fromOptional instanceof ForwardReferenceEntityRef);
+        assertEquals(target.getId(), fromOptional.getId());
+
+        assertFalse(component.child.array[0] instanceof ForwardReferenceEntityRef,
+                "Proxy inside a Component nested in a component field must be resolved");
+        assertEquals(target.getId(), component.child.array[0].getId());
+    }
+
+    @Test
+    public void resolveForwardRefGivesAnImmutableListSharedByTwoComponentsTheSameReplacement() {
+        EntityRef target = entityManager.create();
+        EntityRef firstHolder = entityManager.create();
+        EntityRef secondHolder = entityManager.create();
+
+        List<EntityRef> shared = List.of(new ForwardReferenceEntityRef(entityManager, target.getId()));
+        NestedHolderComponent first = new NestedHolderComponent();
+        first.immutableList = shared;
+        firstHolder.addComponent(first);
+        NestedHolderComponent second = new NestedHolderComponent();
+        second.immutableList = shared;
+        secondHolder.addComponent(second);
+
+        ForwardReferenceEntityRef.resolveForwardReferences(entityManager, List.of(firstHolder, secondHolder));
+
+        assertFalse(first.immutableList.get(0) instanceof ForwardReferenceEntityRef);
+        assertSame(first.immutableList, second.immutableList);
+    }
+
+    /**
+     * The walk must follow only what the type handlers could have filled with a proxy. Reaching an asset
+     * from a component field leads into the asset type, the entity manager and every live entity.
+     */
+    @Test
+    public void resolvableFieldsNeverLeadIntoAssetsOrBlocks() throws Exception {
+        Method findResolvableFields = ForwardReferenceEntityRef.class
+                .getDeclaredMethod("findResolvableFields", Class.class);
+        findResolvableFields.setAccessible(true);
+
+        for (Class<?> type : List.of(EntityInfoComponent.class, ItemComponent.class, BlockComponent.class)) {
+            @SuppressWarnings("unchecked")
+            List<Field> fields = (List<Field>) findResolvableFields.invoke(null, type);
+            for (Field field : fields) {
+                assertFalse(Asset.class.isAssignableFrom(field.getType()),
+                        type.getSimpleName() + "." + field.getName() + " must not be walked");
+                assertFalse(Block.class.isAssignableFrom(field.getType()),
+                        type.getSimpleName() + "." + field.getName() + " must not be walked");
+                assertFalse(BlockFamily.class.isAssignableFrom(field.getType()),
+                        type.getSimpleName() + "." + field.getName() + " must not be walked");
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        List<Field> infoFields = (List<Field>) findResolvableFields.invoke(null, EntityInfoComponent.class);
+        assertTrue(infoFields.stream().anyMatch(field -> field.getName().equals("owner")),
+                "EntityRef fields stay resolvable");
+        assertTrue(infoFields.stream().noneMatch(field -> field.getName().equals("parentPrefab")),
+                "Prefab is an asset and must not be walked");
     }
 
     @Test
@@ -450,7 +542,7 @@ public class ForwardReferenceResolveTest {
     }
 
     @Test
-    public void resolveForwardRefContinuesWhenMapEntrySetValueThrowsUnsupportedOperation() {
+    public void resolveForwardRefReplacesImmutableMapWithResolvedCopy() {
         EntityRef target1 = entityManager.create();
         EntityRef target2 = entityManager.create();
         EntityRef holder = entityManager.create();
@@ -468,8 +560,12 @@ public class ForwardReferenceResolveTest {
 
         NestedHolderComponent resolvedComp = holder.getComponent(NestedHolderComponent.class);
         assertEquals(2, resolvedComp.unmodifiableMap.size());
-        assertInstanceOf(ForwardReferenceEntityRef.class, resolvedComp.unmodifiableMap.get("first"));
-        assertInstanceOf(ForwardReferenceEntityRef.class, resolvedComp.unmodifiableMap.get("second"));
+        assertFalse(resolvedComp.unmodifiableMap.get("first") instanceof ForwardReferenceEntityRef);
+        assertFalse(resolvedComp.unmodifiableMap.get("second") instanceof ForwardReferenceEntityRef);
+        assertEquals(target1.getId(), resolvedComp.unmodifiableMap.get("first").getId());
+        assertEquals(target2.getId(), resolvedComp.unmodifiableMap.get("second").getId());
+        assertThrows(UnsupportedOperationException.class,
+                () -> resolvedComp.unmodifiableMap.put("third", target1));
     }
 
     public static final class NestedNode {
@@ -487,6 +583,9 @@ public class ForwardReferenceResolveTest {
         public Map<EntityRef, String> orderedKeyMap = new LinkedHashMap<>();
         public Map<String, EntityRef> orderedValueMap = new LinkedHashMap<>();
         public Map<String, EntityRef> unmodifiableMap;
+        public Set<EntityRef> immutableSet;
+        public Optional<EntityRef> optional;
+        public NestedHolderComponent child;
 
         @Override
         public void copyFrom(NestedHolderComponent other) {
@@ -499,6 +598,9 @@ public class ForwardReferenceResolveTest {
             this.orderedKeyMap = other.orderedKeyMap != null ? new LinkedHashMap<>(other.orderedKeyMap) : null;
             this.orderedValueMap = other.orderedValueMap != null ? new LinkedHashMap<>(other.orderedValueMap) : null;
             this.unmodifiableMap = other.unmodifiableMap;
+            this.immutableSet = other.immutableSet;
+            this.optional = other.optional;
+            this.child = other.child;
         }
     }
 }
