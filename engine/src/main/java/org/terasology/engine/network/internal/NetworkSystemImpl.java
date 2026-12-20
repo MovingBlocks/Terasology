@@ -200,23 +200,28 @@ public class NetworkSystemImpl implements EntityChangeSubscriber, NetworkSystem 
                 logger.info("Started server on port {}", getBoundPort());
                 nextNetworkTick = time.getRealTimeInMs();
             } catch (ChannelException e) {
-                serverChannelFuture = null;
+                shutdown();
                 if (e.getCause() instanceof BindException) {
-                    throw new HostingFailedException("Port already in use (are you already hosting a game?)",
-                            e.getCause());
+                    throw portInUse(e.getCause());
                 } else {
                     throw new HostingFailedException("Failed to host game", e.getCause());
                 }
             } catch (InterruptedException e) {
                 shutdown();
                 throw new HostingFailedException("Server has been interrupted", e.getCause());
-            } finally {
-                // Netty may rethrow a raw BindException from sync(), bypassing the catch above.
-                if (serverChannelFuture != null && serverChannelFuture.isDone() && !serverChannelFuture.isSuccess()) {
-                    serverChannelFuture = null;
+            } catch (Exception e) {
+                // Netty sneaky-throws a raw BindException from sync(); others propagate unchanged.
+                shutdown();
+                if (e instanceof BindException) {
+                    throw portInUse(e);
                 }
+                throw e;
             }
         }
+    }
+
+    private static HostingFailedException portInUse(Throwable cause) {
+        return new HostingFailedException("Port already in use (are you already hosting a game?)", cause);
     }
 
     @Override

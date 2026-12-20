@@ -28,7 +28,9 @@ public interface NetworkSystem extends BlockRegistrationListener {
     /**
      * @return the port actually bound by {@link #host}, or -1 if not hosting.
      */
-    int getBoundPort();
+    default int getBoundPort() {
+        return -1;
+    }
 
     JoinStatus join(String address, int port) throws InterruptedException;
 
