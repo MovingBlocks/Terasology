@@ -200,6 +200,7 @@ public class NetworkSystemImpl implements EntityChangeSubscriber, NetworkSystem 
                 logger.info("Started server on port {}", getBoundPort());
                 nextNetworkTick = time.getRealTimeInMs();
             } catch (ChannelException e) {
+                serverChannelFuture = null;
                 if (e.getCause() instanceof BindException) {
                     throw new HostingFailedException("Port already in use (are you already hosting a game?)",
                             e.getCause());
@@ -271,11 +272,12 @@ public class NetworkSystemImpl implements EntityChangeSubscriber, NetworkSystem 
     public void shutdown() {
         allChannels.close().awaitUninterruptibly();
         List<Future<?>> shutdowns = new ArrayList<>(3);
-        if (serverChannelFuture != null) {
+        if (bossGroup != null) {
             // Wait until all threads are terminated.
             shutdowns.add(bossGroup.shutdownGracefully(shutdownQuietMs, shutdownTimeoutMs, TimeUnit.MILLISECONDS));
             shutdowns.add(workerGroup.shutdownGracefully(shutdownQuietMs, shutdownTimeoutMs, TimeUnit.MILLISECONDS));
         }
+        serverChannelFuture = null;
         if (clientGroup != null) {
             shutdowns.add(clientGroup.shutdownGracefully(shutdownQuietMs, shutdownTimeoutMs, TimeUnit.MILLISECONDS));
         }
