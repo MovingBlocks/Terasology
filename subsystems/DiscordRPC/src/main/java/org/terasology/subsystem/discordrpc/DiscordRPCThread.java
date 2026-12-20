@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 public final class DiscordRPCThread implements IPCListener, Runnable {
@@ -28,7 +29,7 @@ public final class DiscordRPCThread implements IPCListener, Runnable {
     private final long retryBaseDelayMs;
     private RichPresence lastRichPresence;
 
-    private int tries;
+    private final AtomicInteger tries = new AtomicInteger();
 
     private volatile boolean enabled;
     private volatile boolean waiting;
@@ -51,8 +52,6 @@ public final class DiscordRPCThread implements IPCListener, Runnable {
         buffer = new DiscordRPCBuffer();
 
         lastRichPresence = null;
-
-        tries = 0;
 
         enabled = false;
         waiting = false;
@@ -147,7 +146,7 @@ public final class DiscordRPCThread implements IPCListener, Runnable {
             while (!connected && enabled && autoReconnect) {
                 synchronized (ipcClient) {
                     try {
-                        if (tries == 0) {
+                        if (tries.get() == 0) {
                             if (!connectedBefore) {
                                 logger.info("Connecting to Discord RPC...");
                             } else {
@@ -155,7 +154,7 @@ public final class DiscordRPCThread implements IPCListener, Runnable {
                             }
                         } else if (logger.isDebugEnabled()) {
                             logger.debug("Retrying Discord RPC connection (attempt {}/{})...",
-                                    tries + 1, MAX_RECONNECT_TRIES + 1);
+                                    tries.get() + 1, MAX_RECONNECT_TRIES + 1);
                         }
 
                         ipcClient.connect();
@@ -164,7 +163,7 @@ public final class DiscordRPCThread implements IPCListener, Runnable {
                             return;
                         }
 
-                        tries = 0;
+                        tries.set(0);
                         autoReconnect = true;
                     } catch (NoDiscordClientException e) {
                         if (!handleUnavailableClient(e)) {
@@ -282,19 +281,19 @@ public final class DiscordRPCThread implements IPCListener, Runnable {
     }
 
     private boolean handleUnavailableClient(Exception cause) {
-        if (tries >= MAX_RECONNECT_TRIES) {
+        if (tries.get() >= MAX_RECONNECT_TRIES) {
             if (logger.isInfoEnabled()) {
                 logger.info("Discord client unavailable after {} attempts ({}); "
                         + "Discord Rich Presence will stay inactive until next discovery.",
                         MAX_RECONNECT_TRIES + 1, cause.getMessage());
             }
             autoReconnect = false;
-            tries = 0;
+            tries.set(0);
             return true;
         }
-        tries++;
+        int attempt = tries.incrementAndGet();
         try {
-            Thread.sleep(retryBaseDelayMs * tries);
+            Thread.sleep(retryBaseDelayMs * attempt);
         } catch (InterruptedException ignored) {
             closeClientIfConnected();
             return false; // End when the thread is being interrupted
@@ -315,14 +314,10 @@ public final class DiscordRPCThread implements IPCListener, Runnable {
 
     private void sendRichPresenceSafely(RichPresence presence) {
         synchronized (ipcClient) {
-            if (ipcClient.getStatus() == PipeStatus.CONNECTED) {
-                try {
-                    ipcClient.sendRichPresence(presence);
-                } catch (IllegalStateException e) {
-                    logger.debug("Discord IPC disconnected before Rich Presence could be sent", e);
-                    connected = false;
-                }
-            } else {
+            try {
+                ipcClient.sendRichPresence(presence);
+            } catch (IllegalStateException e) {
+                logger.debug("Discord IPC disconnected before Rich Presence could be sent", e);
                 connected = false;
             }
         }
@@ -386,7 +381,7 @@ public final class DiscordRPCThread implements IPCListener, Runnable {
     }
 
     private void reset(boolean resetConnection) {
-        tries = 0;
+        tries.set(0);
 
         autoReconnect = true;
         if (resetConnection) {
