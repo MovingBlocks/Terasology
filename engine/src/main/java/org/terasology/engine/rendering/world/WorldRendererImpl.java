@@ -139,15 +139,8 @@ public final class WorldRendererImpl implements WorldRenderer {
         initRenderingSupport();
         initRenderingModules();
 
-        // ScreenGrabber lives only in this.context - the child ContextImpl this class builds over the
-        // constructor's outer context plus its own ServiceRegistry (see the constructor). ContextImpl's
-        // lookup walks child-to-parent, never the other way: a parent context has no path to a child's
-        // exclusive registrations. ReadWriteStorageManager.saveGamePreviewImage() resolves ScreenGrabber
-        // via the static CoreRegistry, which is bound to the outer/parent context - so without this,
-        // that lookup returns null and save preview images come out black (#5321). This was removed once
-        // on the theory that ScreenGrabber "should already be resolvable from CoreRegistry" because it's
-        // in the ServiceRegistry LwjglRenderingSubsystemFactory populates - that ServiceRegistry is this
-        // child context's, not the parent's, so the theory doesn't hold; restored.
+        // ScreenGrabber is only in this child context; saveGamePreviewImage() looks it up via CoreRegistry
+        // (parent context), so without this the save preview is black (#5321).
         ScreenGrabber screenGrabber = context.get(ScreenGrabber.class);
         if (screenGrabber != null) {
             CoreRegistry.put(ScreenGrabber.class, screenGrabber);
