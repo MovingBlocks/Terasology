@@ -4,6 +4,7 @@
 package org.terasology.engine.persistence.internal;
 
 import org.terasology.engine.core.PathManager;
+import org.terasology.engine.core.module.ModuleManager;
 import org.terasology.engine.entitySystem.entity.EntityRef;
 import org.terasology.engine.entitySystem.entity.internal.EngineEntityManager;
 import org.terasology.engine.game.Game;
@@ -35,10 +36,10 @@ public final class ReadOnlyStorageManager extends AbstractStorageManager {
      * container when save games are disabled (e.g. {@code --no-save-games}).
      */
     @Inject
-    public ReadOnlyStorageManager(Game game, ModuleEnvironment environment, EngineEntityManager entityManager,
+    public ReadOnlyStorageManager(Game game, ModuleManager moduleManager, EngineEntityManager entityManager,
                                   BlockManager blockManager, ExtraBlockDataManager extraDataManager) {
-        this(PathManager.getInstance().getSavePath(game.getName()), environment, entityManager, blockManager,
-                extraDataManager);
+        this(PathManager.getInstance().getSavePath(game.getName()), moduleManager.getEnvironment(), entityManager,
+                blockManager, extraDataManager);
     }
 
     public ReadOnlyStorageManager(Path savePath, ModuleEnvironment environment, EngineEntityManager entityManager,

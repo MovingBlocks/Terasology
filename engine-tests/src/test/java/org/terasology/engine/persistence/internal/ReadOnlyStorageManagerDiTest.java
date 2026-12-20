@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.terasology.context.Lifetime;
 import org.terasology.engine.core.PathManager;
+import org.terasology.engine.core.module.ModuleManager;
 import org.terasology.engine.entitySystem.entity.internal.EngineEntityManager;
 import org.terasology.engine.game.Game;
 import org.terasology.engine.game.GameManifest;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Regression test for #5415: {@code ReadOnlyStorageManager} must be instantiable by the dependency injection
@@ -59,13 +61,15 @@ public class ReadOnlyStorageManagerDiTest {
         game.load(new GameManifest("test-world", "", 0));
 
         ModuleEnvironment moduleEnvironment = mock(ModuleEnvironment.class);
+        ModuleManager moduleManager = mock(ModuleManager.class);
+        when(moduleManager.getEnvironment()).thenReturn(moduleEnvironment);
         EngineEntityManager entityManager = mock(EngineEntityManager.class);
         BlockManager blockManager = mock(BlockManager.class);
         ExtraBlockDataManager extraDataManager = new ExtraBlockDataManager();
 
         ServiceRegistry diRegistry = new ServiceRegistry();
         diRegistry.with(Game.class).lifetime(Lifetime.Singleton).use(() -> game);
-        diRegistry.with(ModuleEnvironment.class).lifetime(Lifetime.Singleton).use(() -> moduleEnvironment);
+        diRegistry.with(ModuleManager.class).lifetime(Lifetime.Singleton).use(() -> moduleManager);
         diRegistry.with(EngineEntityManager.class).lifetime(Lifetime.Singleton).use(() -> entityManager);
         diRegistry.with(BlockManager.class).lifetime(Lifetime.Singleton).use(() -> blockManager);
         diRegistry.with(ExtraBlockDataManager.class).lifetime(Lifetime.Singleton).use(() -> extraDataManager);
@@ -85,11 +89,13 @@ public class ReadOnlyStorageManagerDiTest {
         game.load(new GameManifest("test-world", "", 0));
 
         ModuleEnvironment moduleEnvironment = mock(ModuleEnvironment.class);
+        ModuleManager moduleManager = mock(ModuleManager.class);
+        when(moduleManager.getEnvironment()).thenReturn(moduleEnvironment);
         EngineEntityManager entityManager = mock(EngineEntityManager.class);
         BlockManager blockManager = mock(BlockManager.class);
         ExtraBlockDataManager extraDataManager = new ExtraBlockDataManager();
 
-        ReadOnlyStorageManager storageManager = new ReadOnlyStorageManager(game, moduleEnvironment, entityManager,
+        ReadOnlyStorageManager storageManager = new ReadOnlyStorageManager(game, moduleManager, entityManager,
                 blockManager, extraDataManager);
 
         assertNotNull(storageManager);
