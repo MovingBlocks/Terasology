@@ -77,3 +77,52 @@ graph TD;
     AssetManager --> Initialise
     Initialise --> InitialiseAssets --> PostInitialise
 ```
+
+### `StateLoading` process order
+
+[`StateLoading`](../../engine/src/main/java/org/terasology/engine/core/modes/StateLoading.java) performs an initial loading sequence, switches to the new game context, and then adds a second set of post-context loading processes. The tables below describe the current client and host order; they do not assert that every difference is intentional.
+
+Step numbers are positional within each column. A dash means that the corresponding process is absent at that position.
+
+| Initial step | Client | Host |
+|---:|---|---|
+| 1 | `JoinServer` | `RegisterMods` |
+| 2 | `InitialiseRendering`\* | `InitialiseRendering`\* |
+| 3 | `InitialiseEntitySystem` | `InitialiseEntitySystem` |
+| 4 | `RegisterBlocks` | `RegisterBlocks` |
+| 5 | `InitialiseGraphics`\* | `InitialiseGraphics`\* |
+| 6 | `LoadExtraBlockData` | `InitialiseComponentSystemManager` |
+| 7 | `InitialiseComponentSystemManager` | `InitialiseCommandSystem` |
+| 8 | `InitialiseCommandSystem` | `LoadExtraBlockData` |
+| 9 | `InitialiseRemoteWorld` | `InitialiseWorld` |
+| 10 | `InitialisePhysics` | `InitialisePhysics` |
+| 11 | `SwitchToContextStep` | `SwitchToContextStep` |
+| 12 | `AddClientPostLoadProcessesStep` | `AddHostPostLoadProcessesStep` |
+
+| Post-context step | Client | Host |
+|---:|---|---|
+| 1 | `ConfigureEntitySystem` | `ConfigureEntitySystem` |
+| 2 | `InitialiseBlocks` | `InitialiseBlocks` |
+| 3 | `LoadPrefabs` | `LoadPrefabs` |
+| 4 | `RegisterSystems` | `RegisterSystems` |
+| 5 | `RegisterInputSystem`\* | `RegisterInputSystem`\* |
+| 6 | `RegisterRemoteWorldSystems` | `RegisterWorldSystems` |
+| 7 | `RegisterBlockFamilies` | `RegisterBlockFamilies` |
+| 8 | `ProcessBlockPrefabs` | `ProcessBlockPrefabs` |
+| 9 | `InitialiseSystems` | `InitialiseSystems` |
+| 10 | `PreBeginSystems` | `PreBeginSystems` |
+| 11 | `CreateRemoteWorldEntity` | `LoadEntities` |
+| 12 | `InitialiseBlockTypeEntities` | `InitialiseBlockTypeEntities` |
+| 13 | `InitialiseRecordAndReplay` | `CreateWorldEntity` |
+| 14 | `PostBeginSystems` | `InitialiseWorldGenerator` |
+| 15 | `SetupRemotePlayer` | `InitialiseRecordAndReplay` |
+| 16 | `AwaitCharacterSpawn` | `PostBeginSystems` |
+| 17 | `PrepareWorld` | `SetupLocalPlayer`\*\* |
+| 18 | — | `AwaitCharacterSpawn`\*\* |
+| 19 | — | `PrepareWorld` |
+
+\* Skipped in headless mode.
+
+\*\* Included only when the host has a local client.
+
+In server modes, `StartServer` runs immediately before `PostBeginSystems`. The separate question of whether the remaining client/host ordering differences are intentional, and documentation of every network execution mode, remains open.
