@@ -210,6 +210,11 @@ public class NetworkSystemImpl implements EntityChangeSubscriber, NetworkSystem 
             } catch (InterruptedException e) {
                 shutdown();
                 throw new HostingFailedException("Server has been interrupted", e.getCause());
+            } finally {
+                // Netty may rethrow a raw BindException from sync(), bypassing the catch above.
+                if (serverChannelFuture != null && serverChannelFuture.isDone() && !serverChannelFuture.isSuccess()) {
+                    serverChannelFuture = null;
+                }
             }
         }
     }
