@@ -87,6 +87,7 @@ import reactor.netty.FutureMono;
 import javax.inject.Inject;
 import java.net.BindException;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -378,10 +379,12 @@ public class NetworkSystemImpl implements EntityChangeSubscriber, NetworkSystem 
 
     @Override
     public int getBoundPort() {
-        if (serverChannelFuture == null) {
+        // Inactive covers failed bind and post-shutdown; Netty caches localAddress after close.
+        if (serverChannelFuture == null || !serverChannelFuture.channel().isActive()) {
             return -1;
         }
-        return ((InetSocketAddress) serverChannelFuture.channel().localAddress()).getPort();
+        SocketAddress address = serverChannelFuture.channel().localAddress();
+        return address instanceof InetSocketAddress ? ((InetSocketAddress) address).getPort() : -1;
     }
 
     @Override
