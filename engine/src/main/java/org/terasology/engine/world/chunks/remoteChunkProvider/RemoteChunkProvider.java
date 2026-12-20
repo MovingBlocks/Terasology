@@ -22,6 +22,7 @@ import org.terasology.engine.world.chunks.event.BeforeChunkUnload;
 import org.terasology.engine.world.chunks.event.OnChunkLoaded;
 import org.terasology.engine.world.chunks.pipeline.ChunkProcessingPipeline;
 import org.terasology.engine.world.chunks.pipeline.PositionFuture;
+import org.terasology.engine.world.chunks.pipeline.TaskDistanceScorer;
 import org.terasology.engine.world.chunks.pipeline.stages.ChunkTaskProvider;
 import org.terasology.engine.world.internal.ChunkViewCore;
 import org.terasology.engine.world.internal.ChunkViewCoreImpl;
@@ -193,11 +194,28 @@ public class RemoteChunkProvider implements ChunkProvider {
         this.worldEntity = entity;
     }
 
-    private static final class LocalPlayerRelativeChunkComparator implements Comparator<Future<Chunk>> {
+    static final class LocalPlayerRelativeChunkComparator implements Comparator<Future<Chunk>>, TaskDistanceScorer {
         private final LocalPlayer localPlayer;
 
-        private LocalPlayerRelativeChunkComparator(LocalPlayer localPlayer) {
+        LocalPlayerRelativeChunkComparator(LocalPlayer localPlayer) {
             this.localPlayer = localPlayer;
+        }
+
+        @Override
+        public int getDistance(Vector3ic position) {
+            if (!localPlayer.isValid()) {
+                return 1;
+            }
+            return (int) Chunks.toChunkPos(localPlayer.getPosition(new Vector3f()), new Vector3i()).distance(position);
+        }
+
+        @Override
+        public TaskDistanceScorer snapshot() {
+            if (!localPlayer.isValid()) {
+                return position -> 1;
+            }
+            Vector3i playerChunk = Chunks.toChunkPos(localPlayer.getPosition(new Vector3f()), new Vector3i());
+            return position -> (int) playerChunk.distance(position);
         }
 
         @Override
@@ -206,11 +224,7 @@ public class RemoteChunkProvider implements ChunkProvider {
         }
 
         private int score(PositionFuture<?> task) {
-            if (!localPlayer.isValid()) {
-                return 1;
-            }
-
-            return (int) Chunks.toChunkPos(localPlayer.getPosition(new Vector3f()), new Vector3i()).distance(task.getPosition());
+            return getDistance(task.getPosition());
         }
     }
 }

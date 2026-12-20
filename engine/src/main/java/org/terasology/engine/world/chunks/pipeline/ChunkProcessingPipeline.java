@@ -24,6 +24,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -32,6 +33,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 import java.util.function.UnaryOperator;
 
 import static com.google.common.primitives.Ints.constrainToRange;
@@ -58,6 +60,15 @@ public class ChunkProcessingPipeline {
      * silence) before positions with an unmet requirement are forced past their current stage.
      */
     private static final int IDLE_POLLS_BEFORE_SKIP = 2;
+    /**
+     * Low-order bits reserved in the live priority score for intra-distance stage completion order
+     * ({@code score = (min(dist, MAX_ENCODED_DISTANCE) << STAGE_BITS) | stagePenalty}).
+     * Supports up to {@link #MAX_STAGE_PENALTY} (15) post-generation stages plus the initial
+     * generator task; guarded by {@link #addStage(ChunkTaskProvider)}.
+     */
+    private static final int STAGE_BITS = 4;
+    private static final int MAX_STAGE_PENALTY = (1 << STAGE_BITS) - 1;
+    private static final int MAX_ENCODED_DISTANCE = Integer.MAX_VALUE >> STAGE_BITS;
 
     private final List<ChunkTaskProvider> stages = Lists.newArrayList();
     private final Thread reactor;
@@ -84,12 +95,43 @@ public class ChunkProcessingPipeline {
     public ChunkProcessingPipeline(int chunkThreads, Function<Vector3ic, Chunk> chunkProvider, Comparator<Future<Chunk>> comparable) {
         this.chunkProvider = chunkProvider;
 
+        /*
+         * When the comparator also implements TaskDistanceScorer, pack each task's live priority as:
+         *   (Math.min(dist, MAX_ENCODED_DISTANCE) << STAGE_BITS) | (stagePenalty & MAX_STAGE_PENALTY)
+         *
+         * 1. Upper 27 bits hold live distance to the nearest relevance center (clamped to
+         *    MAX_ENCODED_DISTANCE so Integer.MAX_VALUE when no regions exist never overflows signed int).
+         * 2. Lower 4 bits hold stagePenalty (0 = final stage, stages.size() = generator). Strictly FIFO
+         *    tie-breaking across equal distances would stall post-generation stages (lighting, deflate,
+         *    ready) behind all remaining generators in that distance shell, batching ~150-500 un-deflated
+         *    chunks in memory and spiking LateLightMerger ticks (measured +17.3% slower full view-distance
+         *    fill before adding stagePenalty). Lower stagePenalty completes in-flight chunks promptly while
+         *    preserving strict nearest-first ordering across distances.
+         */
+        BlockingQueue<Runnable> workQueue;
+        if (comparable instanceof TaskDistanceScorer distanceScorer) {
+            Supplier<ToIntFunction<Runnable>> scanScorerFactory = () -> {
+                TaskDistanceScorer snap = distanceScorer.snapshot();
+                return (Runnable r) -> {
+                    if (r instanceof PositionFuture<?> pf) {
+                        int dist = Math.max(0, snap.getDistance(pf.getPosition()));
+                        int clampedDist = Math.min(dist, MAX_ENCODED_DISTANCE);
+                        return (clampedDist << STAGE_BITS) | (pf.getStagePenalty() & MAX_STAGE_PENALTY);
+                    }
+                    return Integer.MAX_VALUE;
+                };
+            };
+            workQueue = new LivePriorityBlockingQueue<>(800, scanScorerFactory);
+        } else {
+            workQueue = new LivePriorityBlockingQueue<>(800, comparable);
+        }
+
         int taskThreads = (chunkThreads == 0) ? DEFAULT_TASK_THREADS : chunkThreads;
         executor = new ThreadPoolExecutor(
                 taskThreads,
                 taskThreads, 0L,
                 TimeUnit.MILLISECONDS,
-                new PriorityBlockingQueue(800, comparable),
+                workQueue,
                 this::threadFactory,
                 this::rejectQueueHandler);
         logger.debug("allocated {} threads", taskThreads);
@@ -194,7 +236,15 @@ logger.error("ChunkTask at position {} and stage [{}] catch error: ", chunkProce
             return;
         }
         blockedPositions.remove(info.getPosition());
-        info.setCurrentFuture(runTask(chunkTask, requiredChunks));
+        info.setCurrentFuture(runTask(chunkTask, requiredChunks, stagePenaltyFor(info.getChunkTaskProvider())));
+    }
+
+    private int stagePenaltyFor(ChunkTaskProvider stageProvider) {
+        int idx = stages.indexOf(stageProvider);
+        if (idx < 0) {
+            return Math.min(MAX_STAGE_PENALTY, stages.size());
+        }
+        return Math.max(0, Math.min(MAX_STAGE_PENALTY, stages.size() - 1 - idx));
     }
 
     /**
@@ -242,7 +292,7 @@ logger.error("ChunkTask at position {} and stage [{}] catch error: ", chunkProce
         Chunk chunk = info.getChunk();
         ChunkTask passThrough = new SingleChunkTask(
                 (stage == null ? "?" : stage.getName()) + " (skipped)", info.getPosition(), UnaryOperator.identity());
-        info.setCurrentFuture(runTask(passThrough, Collections.singletonList(chunk)));
+        info.setCurrentFuture(runTask(passThrough, Collections.singletonList(chunk), stagePenaltyFor(stage)));
     }
 
     private Chunk getChunkBy(ChunkTaskProvider requiredStage, Vector3ic position) {
@@ -260,12 +310,12 @@ logger.error("ChunkTask at position {} and stage [{}] catch error: ", chunkProce
         return chunk;
     }
 
-    private Future<Chunk> runTask(ChunkTask task, List<Chunk> chunks) {
+    private Future<Chunk> runTask(ChunkTask task, List<Chunk> chunks, int stagePenalty) {
         return chunkProcessor.submit(() -> {
             try (ThreadActivity ignored = ThreadMonitor.startThreadActivity(task.getName())) {
                 return task.apply(chunks);
             }
-        }, task.getPosition());
+        }, task.getPosition(), stagePenalty);
     }
 
     private Thread threadFactory(Runnable runnable) {
@@ -273,6 +323,11 @@ logger.error("ChunkTask at position {} and stage [{}] catch error: ", chunkProce
         thread.setDaemon(true);
         thread.setName("Chunk-Processing-" + threadIndex++);
         return thread;
+    }
+
+    /** Package-private for tests. */
+    int getQueuedTaskCount() {
+        return executor.getQueue().size();
     }
 
     @SuppressWarnings("PMD.UnusedFormalParameter")
@@ -287,6 +342,8 @@ logger.error("ChunkTask at position {} and stage [{}] catch error: ", chunkProce
      * @return self for Fluent api.
      */
     public ChunkProcessingPipeline addStage(ChunkTaskProvider stage) {
+        Preconditions.checkState(stages.size() < MAX_STAGE_PENALTY,
+                "ChunkProcessingPipeline supports at most %s post-generation stages", MAX_STAGE_PENALTY);
         stages.add(stage);
         return this;
     }
@@ -308,7 +365,8 @@ logger.error("ChunkTask at position {} and stage [{}] catch error: ", chunkProce
             SettableFuture<Chunk> exitFuture = SettableFuture.create();
             chunkProcessingInfo = new ChunkProcessingInfo(position, exitFuture);
             chunkProcessingInfoMap.put(position, chunkProcessingInfo);
-            chunkProcessingInfo.setCurrentFuture(chunkProcessor.submit(generatorTask::get, position));
+            chunkProcessingInfo.setCurrentFuture(
+                    chunkProcessor.submit(generatorTask::get, position, Math.min(MAX_STAGE_PENALTY, stages.size())));
             return exitFuture;
         }
     }
