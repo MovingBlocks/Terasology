@@ -19,9 +19,13 @@ import org.terasology.engine.identity.CertificatePair;
 import org.terasology.engine.network.exceptions.HostingFailedException;
 import org.terasology.engine.network.internal.NetworkSystemImpl;
 
+import java.net.ServerSocket;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 @Tag("TteTest")
@@ -82,5 +86,34 @@ public class TestNetwork extends TerasologyTestingEnvironment {
 
         assertFalse(122 == entity.getComponent(NetworkComponent.class).getNetworkId());
         server.shutdown();
+    }
+
+    @Test
+    public void testBoundPortResetAfterShutdown() throws HostingFailedException {
+        NetworkSystem server = newServer();
+        server.host(0, true);
+        assertTrue(server.getBoundPort() > 0);
+        server.shutdown();
+        assertEquals(-1, server.getBoundPort());
+    }
+
+    @Test
+    public void testHostOnPortInUseFailsCleanly() throws Exception {
+        try (ServerSocket blocker = new ServerSocket(0)) {
+            NetworkSystem server = newServer();
+            HostingFailedException e = assertThrows(HostingFailedException.class,
+                    () -> server.host(blocker.getLocalPort(), true));
+            assertTrue(e.getMessage().startsWith("Port already in use"), e.getMessage());
+            assertEquals(-1, server.getBoundPort());
+            assertEquals(NetworkMode.NONE, server.getMode());
+        }
+    }
+
+    private NetworkSystem newServer() {
+        NetworkSystem server = new NetworkSystemImpl(mock(EngineTime.class), context);
+        server.setContext(context);
+        netSystems.add(server);
+        server.connectToEntitySystem(getEntityManager(), context.get(EventLibrary.class), null);
+        return server;
     }
 }

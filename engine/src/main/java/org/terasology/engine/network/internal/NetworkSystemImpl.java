@@ -87,6 +87,7 @@ import reactor.netty.FutureMono;
 import javax.inject.Inject;
 import java.net.BindException;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -184,7 +185,6 @@ public class NetworkSystemImpl implements EntityChangeSubscriber, NetworkSystem 
                 // Start the server.
                 serverChannelFuture = b.bind();
 
-                logger.info("Started server on port {}", port);
                 if (config.getServerMOTD() != null) {
                     logger.info("Server MOTD is \"{}\"", config.getServerMOTD()); //NOPMD
                 } else {
@@ -195,19 +195,33 @@ public class NetworkSystemImpl implements EntityChangeSubscriber, NetworkSystem 
                     logger.info("Server started");
                 }
                 serverChannelFuture.sync();
+                // Local address is only reliably populated once bind() has completed - hence after sync(),
+                // not next to the bind() call above. Matters when port was 0 (see getBoundPort()).
+                logger.info("Started server on port {}", getBoundPort());
                 nextNetworkTick = time.getRealTimeInMs();
             } catch (ChannelException e) {
+                shutdown();
                 if (e.getCause() instanceof BindException) {
-                    throw new HostingFailedException("Port already in use (are you already hosting a game?)",
-                            e.getCause());
+                    throw portInUse(e.getCause());
                 } else {
                     throw new HostingFailedException("Failed to host game", e.getCause());
                 }
             } catch (InterruptedException e) {
                 shutdown();
                 throw new HostingFailedException("Server has been interrupted", e.getCause());
+            } catch (Exception e) {
+                // Netty sneaky-throws a raw BindException from sync(); others propagate unchanged.
+                shutdown();
+                if (e instanceof BindException) {
+                    throw portInUse(e);
+                }
+                throw e;
             }
         }
+    }
+
+    private static HostingFailedException portInUse(Throwable cause) {
+        return new HostingFailedException("Port already in use (are you already hosting a game?)", cause);
     }
 
     @Override
@@ -268,11 +282,12 @@ public class NetworkSystemImpl implements EntityChangeSubscriber, NetworkSystem 
     public void shutdown() {
         allChannels.close().awaitUninterruptibly();
         List<Future<?>> shutdowns = new ArrayList<>(3);
-        if (serverChannelFuture != null) {
+        if (bossGroup != null) {
             // Wait until all threads are terminated.
             shutdowns.add(bossGroup.shutdownGracefully(shutdownQuietMs, shutdownTimeoutMs, TimeUnit.MILLISECONDS));
             shutdowns.add(workerGroup.shutdownGracefully(shutdownQuietMs, shutdownTimeoutMs, TimeUnit.MILLISECONDS));
         }
+        serverChannelFuture = null;
         if (clientGroup != null) {
             shutdowns.add(clientGroup.shutdownGracefully(shutdownQuietMs, shutdownTimeoutMs, TimeUnit.MILLISECONDS));
         }
@@ -372,6 +387,16 @@ public class NetworkSystemImpl implements EntityChangeSubscriber, NetworkSystem 
     @Override
     public NetworkMode getMode() {
         return mode;
+    }
+
+    @Override
+    public int getBoundPort() {
+        // Inactive covers failed bind and post-shutdown; Netty caches localAddress after close.
+        if (serverChannelFuture == null || !serverChannelFuture.channel().isActive()) {
+            return -1;
+        }
+        SocketAddress address = serverChannelFuture.channel().localAddress();
+        return address instanceof InetSocketAddress ? ((InetSocketAddress) address).getPort() : -1;
     }
 
     @Override

@@ -321,7 +321,11 @@ public class Engines {
         coreContextOverride.put(Config.class, client.getFromEngineContext(Config.class));
         JoinStatus joinStatus = null;
         try {
-            joinStatus = coreContextOverride.get(NetworkSystem.class).join("localhost", 25777);
+            int hostPort = hostContext.get(NetworkSystem.class).getBoundPort();
+            if (hostPort <= 0) {
+                throw new IllegalStateException("host is not listening (getBoundPort() = " + hostPort + ")");
+            }
+            joinStatus = coreContextOverride.get(NetworkSystem.class).join("localhost", hostPort);
         } catch (InterruptedException e) {
             logger.warn("Interrupted while joining: ", e);
         }
