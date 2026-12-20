@@ -51,6 +51,7 @@ import org.terasology.unittest.stubs.EntityRefComponent;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -566,6 +567,45 @@ public class ForwardReferenceResolveTest {
         assertEquals(target2.getId(), resolvedComp.unmodifiableMap.get("second").getId());
         assertThrows(UnsupportedOperationException.class,
                 () -> resolvedComp.unmodifiableMap.put("third", target1));
+    }
+
+    @Test
+    public void resolveForwardRefLeavesCollectionThatRejectsAddUntouched() {
+        EntityRef target1 = entityManager.create();
+        EntityRef target2 = entityManager.create();
+        EntityRef holder = entityManager.create();
+
+        Map<EntityRef, String> backing = new LinkedHashMap<>();
+        backing.put(target1, "one");
+        backing.put(new ForwardReferenceEntityRef(entityManager, target2.getId()), "two");
+
+        NestedHolderComponent comp = new NestedHolderComponent();
+        comp.immutableSet = backing.keySet();
+        holder.addComponent(comp);
+
+        ForwardReferenceEntityRef.resolveForwardReferences(entityManager, Collections.singletonList(holder));
+
+        assertEquals(2, backing.size());
+        assertTrue(backing.containsKey(target1));
+        assertTrue(backing.containsValue("two"));
+    }
+
+    @Test
+    public void resolveForwardRefRestoresListThatRejectsResolvedElement() {
+        EntityRef target = entityManager.create();
+        EntityRef holder = entityManager.create();
+
+        ForwardReferenceEntityRef proxy = new ForwardReferenceEntityRef(entityManager, target.getId());
+        // set() of a plain EntityRef into a ForwardReferenceEntityRef[] throws ArrayStoreException
+        List<EntityRef> list = Arrays.asList(new ForwardReferenceEntityRef[] {proxy});
+
+        NestedHolderComponent comp = new NestedHolderComponent();
+        comp.immutableList = list;
+        holder.addComponent(comp);
+
+        ForwardReferenceEntityRef.resolveForwardReferences(entityManager, Collections.singletonList(holder));
+
+        assertSame(proxy, list.get(0));
     }
 
     public static final class NestedNode {

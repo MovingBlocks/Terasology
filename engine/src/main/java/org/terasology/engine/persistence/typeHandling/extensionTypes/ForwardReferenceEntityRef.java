@@ -324,19 +324,33 @@ public class ForwardReferenceEntityRef extends EntityRef {
 
     private static Object resolveList(EngineEntityManager entityManager, List<Object> list, Map<Object, Object> memo,
                                       int depth) {
-        List<Object> updated = resolveAll(entityManager, new ArrayList<>(list), memo, depth);
+        List<Object> original = new ArrayList<>(list);
+        List<Object> updated = resolveAll(entityManager, original, memo, depth);
         if (updated == null) {
             return list;
         }
         try {
-            ListIterator<Object> iterator = list.listIterator();
-            for (Object item : updated) {
-                iterator.next();
-                iterator.set(item);
-            }
+            setAll(list, updated);
             return list;
         } catch (UnsupportedOperationException e) {
             return Collections.unmodifiableList(updated);
+        } catch (RuntimeException e) {
+            logger.warn("Could not store resolved entity references in {}; restoring the original contents",
+                    list.getClass().getName(), e);
+            try {
+                setAll(list, original);
+            } catch (RuntimeException restoreFailure) {
+                logger.warn("Could not restore the original contents of {}", list.getClass().getName(), restoreFailure);
+            }
+            return list;
+        }
+    }
+
+    private static void setAll(List<Object> list, List<Object> items) {
+        ListIterator<Object> iterator = list.listIterator();
+        for (Object item : items) {
+            iterator.next();
+            iterator.set(item);
         }
     }
 
@@ -348,11 +362,19 @@ public class ForwardReferenceEntityRef extends EntityRef {
             return collection;
         }
         try {
-            collection.clear();
+            collection.removeIf(item -> false);
         } catch (UnsupportedOperationException e) {
             return collection instanceof Set
                     ? Collections.unmodifiableSet(new LinkedHashSet<>(updated))
                     : Collections.unmodifiableCollection(updated);
+        }
+        try {
+            // Probe before clearing: views such as Map.keySet() clear fine but reject add.
+            collection.add(original.get(0));
+            collection.clear();
+        } catch (RuntimeException e) {
+            logger.warn("Cannot refill {}; leaving its entity references unresolved", collection.getClass().getName(), e);
+            return collection;
         }
         try {
             collection.addAll(updated);
