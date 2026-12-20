@@ -139,12 +139,14 @@ public final class WorldRendererImpl implements WorldRenderer {
         initRenderingSupport();
         initRenderingModules();
 
-        // ScreenGrabber is only in this child context; saveGamePreviewImage() looks it up via CoreRegistry
-        // (parent context), so without this the save preview is black (#5321).
+        // The game context has its own ScreenGrabber (LwjglRenderingSubsystemFactory); CoreRegistry
+        // lookups (saveGamePreviewImage) must get this renderer's instance instead (#5321).
         ScreenGrabber screenGrabber = context.get(ScreenGrabber.class);
         if (screenGrabber != null) {
             CoreRegistry.put(ScreenGrabber.class, screenGrabber);
         }
+        // ScreenGrabber reads FBOs via CoreRegistry; without this it gets the game context's unrendered one.
+        CoreRegistry.put(DisplayResolutionDependentFbo.class, displayResolutionDependentFbo);
 
         console = context.get(Console.class);
         MethodCommand.registerAvailable(this, console, context);

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.terasology.engine.core.modes;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.terasology.engine.audio.AudioManager;
 import org.terasology.engine.config.Config;
 import org.terasology.engine.context.Context;
@@ -50,6 +52,7 @@ import java.util.Collections;
  * @version 0.1
  */
 public class StateIngame implements GameState {
+    private static final Logger logger = LoggerFactory.getLogger(StateIngame.class);
 
     private ComponentSystemManager componentSystemManager;
     private EventSystem eventSystem;
@@ -117,7 +120,11 @@ public class StateIngame implements GameState {
         if (save && storageManager != null && worldRenderer != null) {
             // Refreshes the FBO the save-preview screenshot reads (#5321, stale/blank otherwise).
             // Must run before chunkProvider.dispose() / asset disposal below - too late otherwise.
-            worldRenderer.render(RenderingStage.MONO);
+            try {
+                worldRenderer.render(RenderingStage.MONO);
+            } catch (RuntimeException e) {
+                logger.warn("Failed to render the save preview frame", e);
+            }
         }
 
         ChunkProvider chunkProvider = context.get(ChunkProvider.class);
