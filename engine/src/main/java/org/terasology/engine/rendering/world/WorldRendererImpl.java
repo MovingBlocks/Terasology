@@ -22,6 +22,7 @@ import org.terasology.engine.logic.console.commandSystem.annotations.Command;
 import org.terasology.engine.logic.console.commandSystem.annotations.CommandParam;
 import org.terasology.engine.logic.permission.PermissionManager;
 import org.terasology.engine.logic.players.LocalPlayerSystem;
+import org.terasology.engine.registry.CoreRegistry;
 import org.terasology.engine.rendering.ShaderManager;
 import org.terasology.engine.rendering.assets.material.Material;
 import org.terasology.engine.rendering.backdrop.BackdropProvider;
@@ -137,6 +138,15 @@ public final class WorldRendererImpl implements WorldRenderer {
     public void init() {
         initRenderingSupport();
         initRenderingModules();
+
+        // The game context has its own ScreenGrabber (LwjglRenderingSubsystemFactory); CoreRegistry
+        // lookups (saveGamePreviewImage) must get this renderer's instance instead (#5321).
+        ScreenGrabber screenGrabber = context.get(ScreenGrabber.class);
+        if (screenGrabber != null) {
+            CoreRegistry.put(ScreenGrabber.class, screenGrabber);
+        }
+        // ScreenGrabber reads FBOs via CoreRegistry; without this it gets the game context's unrendered one.
+        CoreRegistry.put(DisplayResolutionDependentFbo.class, displayResolutionDependentFbo);
 
         console = context.get(Console.class);
         MethodCommand.registerAvailable(this, console, context);
