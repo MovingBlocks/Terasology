@@ -12,11 +12,14 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.CopyOption;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -58,8 +61,8 @@ public final class BehaviorTreeRepairTool {
 
     /**
      * Repairs a {@code .behavior} file in place if it has fixable phantom nulls. Backs up the original as
-     * {@code <name>.bak} (or {@code .bak.1}, etc. if one's already there), writes via a temp file + atomic move
-     * so a failure can't corrupt the source.
+     * {@code <name>.bak} (or {@code .bak.1}, etc. if one's already there) beside the real (symlink-resolved)
+     * file, writes via a temp file + move (atomic where supported) so a failure can't corrupt the source.
      * <p>
      * Skips writing if an unfixable issue exists too (see class doc) - fixing just the arrays would still leave
      * a broken file. Doesn't validate via {@link BehaviorTreeBuilder}: that needs a live module environment this
@@ -70,7 +73,14 @@ public final class BehaviorTreeRepairTool {
      * @throws IOException if the file can't be read, backed up or written
      */
     public static Result repair(Path file) throws IOException {
-        String original = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+        return repair(file, Files::move);
+    }
+
+    // Seam for tests: lets them simulate a filesystem without ATOMIC_MOVE, or a failing replace.
+    static Result repair(Path file, Mover mover) throws IOException {
+        // Edit the link target, not the link, so a symlinked file stays a symlink.
+        Path target = file.toRealPath();
+        String original = new String(Files.readAllBytes(target), StandardCharsets.UTF_8);
         Result result = clean(original);
         if (!result.changed) {
             return result;
@@ -79,20 +89,40 @@ public final class BehaviorTreeRepairTool {
             logger.warn("Not repairing '{}': found unfixable issues too - {}", file, result.unfixableIssues);
             return new Result(false, result.nullArrayEntriesRemoved, result.unfixableIssues, null);
         }
-        Path backup = nextFreeBackupPath(file);
+        Path backup = nextFreeBackupPath(target);
         Files.write(backup, original.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW);
 
-        Path temporary = Files.createTempFile(file.toAbsolutePath().getParent(), file.getFileName().toString(), ".tmp");
+        boolean replaced = false;
+        Path temporary = null;
         try {
+            temporary = Files.createTempFile(target.getParent(), target.getFileName().toString(), ".tmp");
             Files.write(temporary, result.cleanedJson.getBytes(StandardCharsets.UTF_8));
-            Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            copyPosixPermissions(target, temporary);
+            try {
+                mover.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                mover.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            replaced = true;
         } finally {
-            Files.deleteIfExists(temporary);
+            if (temporary != null) {
+                Files.deleteIfExists(temporary);
+            }
+            if (!replaced) {
+                Files.deleteIfExists(backup);
+            }
         }
 
         logger.info("Repaired '{}': removed {} phantom null entr{} (backup at '{}')",
                 file, result.nullArrayEntriesRemoved, result.nullArrayEntriesRemoved == 1 ? "y" : "ies", backup);
         return result;
+    }
+
+    // createTempFile makes 0600; carry the original's mode over. No-op on non-POSIX filesystems.
+    private static void copyPosixPermissions(Path from, Path to) throws IOException {
+        if (Files.getFileStore(from).supportsFileAttributeView(PosixFileAttributeView.class)) {
+            Files.setPosixFilePermissions(to, Files.getPosixFilePermissions(from));
+        }
     }
 
     private static Path nextFreeBackupPath(Path file) {
@@ -131,41 +161,49 @@ public final class BehaviorTreeRepairTool {
         }
     }
 
-    private static JsonElement stripPhantomNulls(JsonElement element, List<String> unfixable, int[] removedCount) {
-        return stripPhantomNulls(element, unfixable, removedCount, null);
+    // Walks the tree as BehaviorTreeBuilder reads it: a node is a string or {type: value}. Only a node's array
+    // value (composite children) gets nulls stripped; action/decorator params are left as-is except "child".
+    private static JsonElement stripPhantomNulls(JsonElement node, List<String> unfixable, int[] removedCount) {
+        if (!node.isJsonObject()) {
+            return node;
+        }
+        JsonObject cleaned = new JsonObject();
+        for (Map.Entry<String, JsonElement> entry : node.getAsJsonObject().entrySet()) {
+            String type = entry.getKey();
+            JsonElement value = entry.getValue();
+            if (value.isJsonArray()) {
+                JsonArray children = new JsonArray();
+                for (JsonElement child : value.getAsJsonArray()) {
+                    if (child.isJsonNull()) {
+                        removedCount[0]++;
+                    } else {
+                        children.add(stripPhantomNulls(child, unfixable, removedCount));
+                    }
+                }
+                cleaned.add(type, children);
+            } else if (value.isJsonObject()) {
+                cleaned.add(type, cleanParams(type, value.getAsJsonObject(), unfixable, removedCount));
+            } else {
+                cleaned.add(type, value);
+            }
+        }
+        return cleaned;
     }
 
-    // parentKey: the enclosing object's key for this element (e.g. "invert"), so an unfixable null
-    // child can be reported against the decorator that owns it, not just "a decorator".
-    private static JsonElement stripPhantomNulls(JsonElement element, List<String> unfixable, int[] removedCount,
-                                                  String parentKey) {
-        if (element.isJsonArray()) {
-            JsonArray source = element.getAsJsonArray();
-            JsonArray cleaned = new JsonArray();
-            for (JsonElement child : source) {
-                if (child.isJsonNull()) {
-                    removedCount[0]++;
-                } else {
-                    cleaned.add(stripPhantomNulls(child, unfixable, removedCount, parentKey));
-                }
+    private static JsonObject cleanParams(String type, JsonObject params, List<String> unfixable, int[] removedCount) {
+        JsonObject cleaned = new JsonObject();
+        for (Map.Entry<String, JsonElement> entry : params.entrySet()) {
+            JsonElement value = entry.getValue();
+            if (!"child".equals(entry.getKey())) {
+                cleaned.add(entry.getKey(), value);
+            } else if (value.isJsonNull()) {
+                unfixable.add("'" + type + "' has a null/missing 'child' - needs a real child added by hand");
+                cleaned.add(entry.getKey(), value);
+            } else {
+                cleaned.add(entry.getKey(), stripPhantomNulls(value, unfixable, removedCount));
             }
-            return cleaned;
-        } else if (element.isJsonObject()) {
-            JsonObject source = element.getAsJsonObject();
-            JsonObject cleaned = new JsonObject();
-            for (Map.Entry<String, JsonElement> entry : source.entrySet()) {
-                JsonElement value = entry.getValue();
-                if ("child".equals(entry.getKey()) && value.isJsonNull()) {
-                    String owner = parentKey != null ? "'" + parentKey + "'" : "a decorator";
-                    unfixable.add(owner + " has a null/missing 'child' - needs a real child added by hand");
-                    cleaned.add(entry.getKey(), value);
-                } else {
-                    cleaned.add(entry.getKey(), stripPhantomNulls(value, unfixable, removedCount, entry.getKey()));
-                }
-            }
-            return cleaned;
         }
-        return element;
+        return cleaned;
     }
 
     public static final class Result {
@@ -181,5 +219,10 @@ public final class BehaviorTreeRepairTool {
             this.unfixableIssues = unfixableIssues;
             this.cleanedJson = cleanedJson;
         }
+    }
+
+    @FunctionalInterface
+    interface Mover {
+        void move(Path source, Path target, CopyOption... options) throws IOException;
     }
 }
