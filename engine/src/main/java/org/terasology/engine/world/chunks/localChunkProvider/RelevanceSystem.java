@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.terasology.engine.world.chunks.localChunkProvider;
 
-import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import org.joml.Vector3i;
 import org.joml.Vector3ic;
@@ -27,6 +26,7 @@ import org.terasology.engine.world.chunks.pipeline.PositionFuture;
 import org.terasology.gestalt.entitysystem.event.ReceiveEvent;
 
 import javax.inject.Inject;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
@@ -180,7 +180,7 @@ public class RelevanceSystem implements UpdateSubscriberSystem {
         }
 
         Vector3ic center = region.getCenter();
-        List<Vector3i> positions = Lists.newArrayListWithCapacity(region.getCurrentRegion().volume());
+        List<Vector3i> positions = new ArrayList<>();
         for (Vector3ic pos : region.getCurrentRegion()) {
             positions.add(new Vector3i(pos));
         }
@@ -194,6 +194,8 @@ public class RelevanceSystem implements UpdateSubscriberSystem {
                 chunkProvider.createOrLoadChunk(pos);
             }
         }
+        // Every needed chunk was just requested, so don't let updateRelevance() request them all again.
+        region.setUpToDate();
         return new BlockRegion(region.getCurrentRegion());  // whenAllComplete
     }
 
