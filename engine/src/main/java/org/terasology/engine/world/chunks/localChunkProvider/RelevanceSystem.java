@@ -180,8 +180,9 @@ public class RelevanceSystem implements UpdateSubscriberSystem {
         }
 
         Vector3ic center = region.getCenter();
+        BlockRegion requestedRegion = region.getCurrentRegion();
         List<Vector3i> positions = new ArrayList<>();
-        for (Vector3ic pos : region.getCurrentRegion()) {
+        for (Vector3ic pos : requestedRegion) {
             positions.add(new Vector3i(pos));
         }
         positions.sort(Comparator.comparingLong(pos -> pos.gridDistance(center)));
@@ -195,7 +196,10 @@ public class RelevanceSystem implements UpdateSubscriberSystem {
             }
         }
         // Every needed chunk was just requested, so don't let updateRelevance() request them all again.
-        region.setUpToDate();
+        // If a listener callback resized the region meanwhile, it is a different region now and must stay dirty.
+        if (region.getCurrentRegion() == requestedRegion) {
+            region.setUpToDate();
+        }
         return new BlockRegion(region.getCurrentRegion());  // whenAllComplete
     }
 

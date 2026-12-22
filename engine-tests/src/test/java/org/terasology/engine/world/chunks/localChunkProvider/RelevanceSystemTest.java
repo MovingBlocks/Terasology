@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -116,5 +117,31 @@ public class RelevanceSystemTest {
         ChunkRelevanceRegion region = relevanceSystem.getRegions().iterator().next();
         assertFalse(region.isDirty(),
                 "every needed chunk was just requested, so updateRelevance() must not request them again");
+    }
+
+    @Test
+    public void testRegionResizedByListenerStaysDirty() {
+        LocalChunkProvider chunkProvider = mock(LocalChunkProvider.class);
+        when(chunkProvider.getChunk(any())).thenReturn(null);
+        RelevanceSystem relevanceSystem = new RelevanceSystem(chunkProvider);
+        EntityRef entity = entityAt(new Vector3f(0, 0, 0));
+
+        // The chunk at the origin is already loaded, and its listener callback asks for a bigger region.
+        Vector3i loadedPos = new Vector3i(0, 0, 0);
+        Chunk loadedChunk = mock(Chunk.class);
+        when(loadedChunk.getPosition()).thenReturn(loadedPos);
+        when(chunkProvider.getChunk(eq(loadedPos))).thenReturn(loadedChunk);
+        ChunkRegionListener listener = mock(ChunkRegionListener.class);
+        doAnswer(invocation -> {
+            relevanceSystem.updateRelevanceEntityDistance(entity, new Vector3i(5, 5, 5));
+            return null;
+        }).when(listener).onChunkRelevant(any(), any());
+
+        relevanceSystem.addRelevanceEntity(entity, new Vector3i(3, 3, 3), listener);
+
+        ChunkRelevanceRegion region = relevanceSystem.getRegions().iterator().next();
+        assertEquals(125, region.getCurrentRegion().volume());
+        assertTrue(region.isDirty(),
+                "the region was resized during registration, so the next update must still request the new chunks");
     }
 }
