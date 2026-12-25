@@ -159,11 +159,12 @@ public final class PathManager {
     }
 
     /**
-     * Uses the given path as the home instead of the default home path.
+     * Uses the given path as the home instead of the default home path, creating it if needed.
      * @param rootPath Path to use as the home path.
      * @throws IOException Thrown when required directories cannot be accessed.
      */
     public void useOverrideHomePath(Path rootPath) throws IOException {
+        ensureDirectoryExists(rootPath);
         this.homePath = rootPath.toRealPath();
         updateDirs();
     }
@@ -309,6 +310,17 @@ public final class PathManager {
         return sandboxPath;
     }
 
+    private static void ensureDirectoryExists(Path path) throws IOException {
+        try {
+            Files.createDirectories(path);
+        } catch (FileAlreadyExistsException e) {
+            // It's okay if it exists as a symlink to a directory.
+            if (!(Files.isSymbolicLink(path) && Files.isDirectory(path))) {
+                throw e;
+            }
+        }
+    }
+
     /**
      * Updates all of the path manager's file/directory references to match the path settings. Creates directories if they don't already exist.
      * @throws IOException Thrown when required directories cannot be accessed.
@@ -329,14 +341,7 @@ public final class PathManager {
         modPaths = defaultModPaths();
 
         for (Path path : getAllPaths()) {
-            try {
-                Files.createDirectories(path);
-            } catch (FileAlreadyExistsException e) {
-                // It's okay if it exists as a symlink to a directory.
-                if (!(Files.isSymbolicLink(path) && Files.isDirectory(path))) {
-                    throw e;
-                }
-            }
+            ensureDirectoryExists(path);
         }
 
         // --------------------------------- Setup native paths ---------------------

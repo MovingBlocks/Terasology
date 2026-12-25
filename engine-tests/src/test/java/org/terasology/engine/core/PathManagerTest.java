@@ -16,6 +16,7 @@ import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -68,6 +69,36 @@ public class PathManagerTest {
         assertTrue(Files.isDirectory(pathManager.getLogPath()));
         assertTrue(Files.isDirectory(pathManager.getScreenshotPath()));
         assertTrue(Files.isDirectory(pathManager.getConfigsPath()));
+    }
+
+    @Test
+    public void overrideHomePathCreatesMissingParents(@TempDir Path root) throws IOException {
+        Path home = root.resolve("servers").resolve("new server");
+        pathManager.useOverrideHomePath(home);
+
+        assertEquals(home.toRealPath(), pathManager.getHomePath());
+        assertTrue(Files.isDirectory(home.resolve("logs")));
+        assertTrue(Files.isDirectory(home.resolve("saves")));
+    }
+
+    @Test
+    public void overrideHomePathRejectsFile(@TempDir Path root) throws IOException {
+        Path home = pathManager.getHomePath();
+        Path file = Files.createFile(root.resolve("server"));
+        assertThrows(IOException.class, () -> pathManager.useOverrideHomePath(file));
+        assertEquals(home, pathManager.getHomePath());
+        assertTrue(Files.isRegularFile(file));
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    public void overrideHomePathResolvesDirectorySymlink(@TempDir Path root) throws IOException {
+        Path target = Files.createDirectory(root.resolve("server"));
+        Path link = Files.createSymbolicLink(root.resolve("link"), target);
+        pathManager.useOverrideHomePath(link);
+
+        assertEquals(target.toRealPath(), pathManager.getHomePath());
+        assertTrue(Files.isDirectory(target.resolve("logs")));
     }
 
     @Test
